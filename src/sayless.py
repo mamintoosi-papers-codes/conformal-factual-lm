@@ -83,14 +83,17 @@ def get_frequency_scores(client, subclaims, prompt, n_samples, model):
     Returns a vector of (frequency) scores corresponding to each entry of the subclaims list.
     """
     # Generate n_samples alternate outputs with temperature 1.0.
+    # NOTE: some OpenAI-compatible backends (e.g. Ollama) ignore the `n`
+    # parameter, so we issue n_samples separate requests to be safe.
     messages = [{"role": "user", "content": prompt}]
-    completion = client.chat.completions.create(
-        model=model,
-        messages=messages,
-        temperature=1.0,
-        n=n_samples,
-    )
-    alternate_outputs = [choice.message.content for choice in completion.choices]
+    alternate_outputs = []
+    for _ in range(n_samples):
+        completion = client.chat.completions.create(
+            model=model,
+            messages=messages,
+            temperature=1.0,
+        )
+        alternate_outputs.append(completion.choices[0].message.content)
     claim_string = "\n".join(
         [str(i) + ": " + fact["subclaim"] for i, fact in enumerate(subclaims)]
     )

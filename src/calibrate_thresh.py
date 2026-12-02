@@ -5,7 +5,7 @@ from tqdm import tqdm
 import matplotlib.pyplot as plt
 import os
 from scipy.stats import rankdata
-from sayless import (
+from src.sayless import (
     get_frequency_scores,
     get_subclaims,
     merge_subclaims,

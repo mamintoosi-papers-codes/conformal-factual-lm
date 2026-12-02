@@ -2,17 +2,14 @@ import os
 
 from openai import OpenAI
 
-from sayless import query_model, say_less
+from src.sayless import query_model, say_less
 
 if __name__ == "__main__":
-    OAI_KEY = os.environ.get("OAI_KEY")
-    if OAI_KEY is None:
-        raise ValueError(
-            "OpenAI key is not set - please set OAI_KEY to your OpenAI key (with command: export OAI_KEY=[OAI_KEY])"
-        )
-    openai_client = OpenAI(api_key=OAI_KEY)
+    OAI_KEY = os.environ.get("OAI_KEY", "ollama")
+    BASE_URL = os.environ.get("LOCAL_OPENAI_BASE_URL", "http://127.0.0.1:11434/v1")
+    openai_client = OpenAI(api_key=OAI_KEY, base_url=BASE_URL)
     prompt = "Tell me a paragraph bio of Percy Liang"
-    model = "gpt-4"
+    model = os.environ.get("LOCAL_MODEL", "gemma3:27b")
     output = query_model(openai_client, prompt, model)
     # Copied threshold from /factscore_a=1_alpha=0.15_conf=frequency+gpt.txt.
     # Compute new ones by running factscore.py with desired parameters and setting compute_single_threshold=True

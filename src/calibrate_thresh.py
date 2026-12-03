@@ -17,20 +17,30 @@ import random
 CORRECT_ANNOTATIONS = ["Y", "S"]
 
 
+def get_seed():
+    """Seed for noise draws and sampled model outputs (CONFORMAL_SEED, default 0)."""
+    try:
+        return int(os.environ.get("CONFORMAL_SEED", "0"))
+    except ValueError:
+        return 0
+
+
 def get_legend_name(confidence_method):
-    if (
-        confidence_method == "frequency+gpt"
-        or confidence_method == "frequency+gpt-ranking"
-    ):
-        return "Frequency"
-    elif confidence_method == "baseline" or confidence_method == "baseline-ranking":
-        return "Ordinal"
-    elif confidence_method == "gpt" or confidence_method == "gpt-ranking":
-        return "GPT-4 confidence"
-    elif confidence_method == "random" or confidence_method == "random-ranking":
-        return "Random"
-    elif confidence_method == "optimal" or confidence_method == "optimal-ranking":
-        return "Optimal"
+    """Human-readable label that keeps the actually-run method visible."""
+    ranking = confidence_method.endswith("-ranking")
+    base_method = confidence_method[: -len("-ranking")] if ranking else confidence_method
+    names = {
+        "random": "Random",
+        "baseline": "Ordinal",
+        "gpt": "GPT confidence",
+        "frequency": "Frequency",
+        "frequency+gpt": "Frequency + GPT",
+        "optimal": "Optimal (oracle)",
+    }
+    label = names.get(base_method, confidence_method)
+    if ranking:
+        label += " (rank)"
+    return label
 
 
 def get_title_name(dataset_prefix):
@@ -91,11 +101,21 @@ def get_confidence(entry, method, openai_client, model):
         return get_frequency_scores(
             openai_client, entry["claims"], entry["prompt"], 5, model
         )
-    # This assumes frequency was already added.
+    # Combine GPT confidence with frequency. Frequency may not have been
+    # pre-computed (stored as 'frequency-score'), so fall back to computing
+    # it on the fly to avoid a KeyError / dependency on a separate pass.
     elif method == "frequency+gpt":
+        if entry["claims"] and "frequency-score" in entry["claims"][0]:
+            return [
+                float(subclaim["gpt-score"]) + float(subclaim["frequency-score"])
+                for subclaim in entry["claims"]
+            ]
+        freq_scores = get_frequency_scores(
+            openai_client, entry["claims"], entry["prompt"], 5, model
+        )
         return [
-            subclaim["gpt-score"] + subclaim["frequency-score"]
-            for subclaim in entry["claims"]
+            float(subclaim["gpt-score"]) + float(freq_scores[i])
+            for i, subclaim in enumerate(entry["claims"])
         ]
     elif method == "optimal":
         return [
@@ -122,11 +142,33 @@ def add_scores(calibration_data, filename, confidence_methods, openai_client, mo
     """
     Adds noise (to break ties later) and scores for each method in confidence_methods to filename.
     """
-    # Add a random draw to the data if it does not already exist
+    # Normalise any score values that were stored as strings (e.g. gpt-score
+    # parsed from model output) into floats so downstream arithmetic works.
+    for entry in calibration_data:
+        for output in entry["claims"]:
+            for key in list(output.keys()):
+                if key.endswith("-score") and isinstance(output[key], str):
+                    try:
+                        output[key] = float(output[key])
+                    except (ValueError, TypeError):
+                        pass
+            if "gpt-score" in output and isinstance(output["gpt-score"], str):
+                try:
+                    output["gpt-score"] = float(output["gpt-score"])
+                except (ValueError, TypeError):
+                    pass
+
+    # Seed the global RNG so the "random" baseline is reproducible too.
+    np.random.seed(get_seed())
+
+    # Add a random draw to the data if it does not already exist. Use a
+    # dedicated generator so the noise stream is independent of any other
+    # numpy draws and only depends on CONFORMAL_SEED.
     if "noise" not in calibration_data[0]["claims"][0]:
+        noise_rng = np.random.default_rng(get_seed())
         for entry in tqdm(calibration_data):
             for i, output in enumerate(entry["claims"]):
-                output["noise"] = np.random.normal(0, 0.001)
+                output["noise"] = noise_rng.normal(0, 0.001)
 
         # Write to file if any modification was made.
         dump_claims(calibration_data, filename)
@@ -205,7 +247,7 @@ def compute_threshold(alpha, calibration_data, a, confidence_method):
 
 
 def create_correctness_vs_removed_plot(
-    dataset_prefix, data, alphas, a, confidence_methods, fig_filename
+    dataset_prefix, data, alphas, a, confidence_methods, fig_filename, model=None
 ):
     """
     Creates leave-one-out conformal plots.
@@ -288,7 +330,10 @@ def create_correctness_vs_removed_plot(
     plt.ylabel("Average percent removed", fontsize=font_size)
 
     legend = plt.legend(
-        loc="upper left", bbox_to_anchor=(1, 1), fontsize=legend_font_size
+        loc="upper left",
+        bbox_to_anchor=(1, 1),
+        fontsize=legend_font_size,
+        title=f"Model: {model}" if model else None,
     )
     legend.get_title().set_fontsize(legend_font_size)
     plt.savefig(fig_filename, bbox_inches="tight")
@@ -528,7 +573,7 @@ def analyze_dataset(
             claim_list = [
                 {
                     "subclaim": subclaim["subclaim"],
-                    "gpt-score": subclaim["gpt-score"],
+                    "gpt-score": float(subclaim["gpt-score"]),
                     "annotation": "N",
                 }
                 for subclaim in subclaims
@@ -540,24 +585,37 @@ def analyze_dataset(
 
     else:
         # Otherwise, get the annotated subclaims add all scores if they are not already there.
-        if not os.path.exists(f"out/{dataset_prefix}_subclaims_with_scores.jsonl"):
+        _scores_path = f"out/{dataset_prefix}_subclaims_with_scores.jsonl"
+        _needed_methods = confidence_methods_raw + confidence_methods_ranking
+        _needs_scoring = True
+        if os.path.exists(_scores_path):
+            _existing = load_calibration(_scores_path)
+            if _existing and _existing[0].get("claims"):
+                _missing = [
+                    m for m in _needed_methods
+                    if m + "-score" not in _existing[0]["claims"][0]
+                ]
+                if not _missing:
+                    _needs_scoring = False
+        if _needs_scoring:
             print(
                 f"Computing scores for subclaims. These will appear in out/{dataset_prefix}_subclaims_with_scores.jsonl"
             )
-            calibration_data = load_calibration(
-                f"data/{dataset_prefix}_annotations.jsonl"
-            )
+            if os.path.exists(_scores_path):
+                calibration_data = load_calibration(_scores_path)
+            else:
+                calibration_data = load_calibration(
+                    f"data/{dataset_prefix}_annotations.jsonl"
+                )
             add_scores(
                 calibration_data,
-                f"out/{dataset_prefix}_subclaims_with_scores.jsonl",
-                confidence_methods_raw + confidence_methods_ranking,
+                _scores_path,
+                _needed_methods,
                 openai_client,
                 model,
             )
 
-        calibration_data = load_calibration(
-            f"out/{dataset_prefix}_subclaims_with_scores.jsonl"
-        )
+        calibration_data = load_calibration(_scores_path)
 
         if compute_single_threshold:
             # Compute a single threshold for ALPHA and CONFIDENCE_METHOD.
@@ -607,6 +665,7 @@ def analyze_dataset(
                 a,
                 confidence_methods_raw,
                 f"out/{dataset_prefix}_raw_a={a}_fig.png",
+                model=model,
             )
             create_correctness_vs_removed_plot(
                 dataset_prefix,
@@ -615,6 +674,7 @@ def analyze_dataset(
                 a,
                 confidence_methods_ranking,
                 f"out/{dataset_prefix}_ranking_a={a}_fig.png",
+                model=model,
             )
 
         if calib:

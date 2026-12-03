@@ -1,18 +1,38 @@
 import json
+import os
+
+
+def _default_seed():
+    """Deterministic seed used for sampled model outputs.
+
+    Override with the CONFORMAL_SEED environment variable. Seeding makes the
+    alternate outputs used by the frequency scores reproducible on backends
+    that honour the OpenAI ``seed`` parameter (e.g. Ollama).
+    """
+    try:
+        return int(os.environ.get("CONFORMAL_SEED", "0"))
+    except ValueError:
+        return 0
+
 
 # Default prompt to break into subclaims.
 BREAKDOWN_PROMPT = "Please breakdown the following input into a set of small, independent claims, and return the output as a jsonl, where each line is {subclaim:[CLAIM], gpt-score:[CONF]}.\n The confidence score [CONF] should represent your confidence in the claim, where a 1 is obvious facts and results like 'The earth is round' and '1+1=2'. A 0 is for claims that are very obscure or difficult for anyone to know, like the birthdays of non-notable people. The input is: "
 
 
-def query_model(client, prompt, model, max_tokens=1000, temperature=0, n_samples=1):
+def query_model(
+    client, prompt, model, max_tokens=1000, temperature=0, n_samples=1, seed=None
+):
     messages = [{"role": "user", "content": prompt}]
-    completion = client.chat.completions.create(
+    kwargs = dict(
         model=model,
         messages=messages,
         max_tokens=max_tokens,
         temperature=temperature,
         n=n_samples,
     )
+    if seed is not None:
+        kwargs["seed"] = seed
+    completion = client.chat.completions.create(**kwargs)
     return completion.choices[0].message.content
 
 
@@ -64,34 +84,59 @@ def get_subclaims(
     )
     output = completion.choices[0].message.content
     output = output.replace("```jsonl\n", "")
-    output = output.replace("\\", "\\\\")
-    subclaims = output.replace("```", "")
+    output = output.replace("```", "")
 
-    # Parse as jsonl.
-    try:
-        subclaims = [json.loads(line) for line in subclaims.splitlines() if line]
-        return subclaims
-    except Exception as ex:
-        print(ex)
+    # Parse as jsonl, tolerating occasional malformed lines from the model.
+    parsed = []
+    for raw_line in output.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        # Try the line as-is first.
+        try:
+            obj = json.loads(line)
+            if isinstance(obj, dict):
+                parsed.append(obj)
+            continue
+        except Exception:
+            pass
+        # Fall back to escaping stray backslashes (original behaviour), in case
+        # the model emitted unescaped backslashes.
+        try:
+            obj = json.loads(line.replace("\\", "\\\\"))
+            if isinstance(obj, dict):
+                parsed.append(obj)
+        except Exception as ex:
+            print(ex)
+            print("Failed to parse line:", line)
+
+    if not parsed:
         print("Failed to parse as jsonl")
-        print(subclaims)
-        return None
+        print(output)
+        return []
+    return parsed
 
 
-def get_frequency_scores(client, subclaims, prompt, n_samples, model):
+def get_frequency_scores(client, subclaims, prompt, n_samples, model, seed=None):
     """
     Returns a vector of (frequency) scores corresponding to each entry of the subclaims list.
+
+    Sampling is seeded (``seed`` or CONFORMAL_SEED, default 0) so that repeated
+    runs on the same inputs and backend produce the same alternate outputs.
     """
+    if seed is None:
+        seed = _default_seed()
     # Generate n_samples alternate outputs with temperature 1.0.
     # NOTE: some OpenAI-compatible backends (e.g. Ollama) ignore the `n`
     # parameter, so we issue n_samples separate requests to be safe.
     messages = [{"role": "user", "content": prompt}]
     alternate_outputs = []
-    for _ in range(n_samples):
+    for i in range(n_samples):
         completion = client.chat.completions.create(
             model=model,
             messages=messages,
             temperature=1.0,
+            seed=seed + i,
         )
         alternate_outputs.append(completion.choices[0].message.content)
     claim_string = "\n".join(
@@ -101,7 +146,7 @@ def get_frequency_scores(client, subclaims, prompt, n_samples, model):
     # Count the number of times the alternate outputs support the sub-claims (using LM).
     # TODO: should this really be -1, 0, 1? Before it was 0, 1.
     final_scores = [0.0] * len(subclaims)
-    for output in alternate_outputs:
+    for i, output in enumerate(alternate_outputs):
         counting_prompt = (
             'You will get a list of claims and piece of text. For each claim, score whether the text supports, contradicts, or is unrelated to the claim. Directly return a jsonl, where each line is {"id":[CLAIM_ID], "score":[SCORE]}. Directly return the jsonl with no explanation or other formatting. For the [SCORE], return 1 for supports, -1 for contradicts, and 0 for unrelated. The claims are:\n'
             + claim_string
@@ -109,7 +154,12 @@ def get_frequency_scores(client, subclaims, prompt, n_samples, model):
             + output
         )
         output = query_model(
-            client, counting_prompt, model, max_tokens=1000, temperature=0
+            client,
+            counting_prompt,
+            model,
+            max_tokens=1000,
+            temperature=0,
+            seed=seed + i,
         )
         output = output.replace("```jsonl\n", "")
         output = output.replace("```", "")

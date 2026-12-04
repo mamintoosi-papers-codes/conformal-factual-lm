@@ -11,6 +11,7 @@ from src.sayless import (
     merge_subclaims,
     query_model,
     default_merge_prompt,
+    TIE_BREAKING_NOISE_STD,
 )
 import random
 
@@ -184,7 +185,7 @@ def add_scores(calibration_data, filename, confidence_methods, openai_client, mo
     for entry in calibration_data:
         for claim in entry.get("claims", []):
             if "noise" not in claim:
-                claim["noise"] = float(noise_rng.normal(0, 0.001))
+                claim["noise"] = float(noise_rng.normal(0, TIE_BREAKING_NOISE_STD))
                 noise_changed = True
     if noise_changed:
         dump_claims(calibration_data, filename)
@@ -391,8 +392,11 @@ def create_calibration_plot(
     """
     Creates calibration plot.
     """
+    if len(data) < 2:
+        raise ValueError("Calibration plotting requires at least two annotated examples.")
     print(f"Producing calibration plot: {fig_filename}")
     fig, ax = plt.subplots(figsize=(6, 4))
+    shuffle_rng = random.Random(get_seed())
 
     results = []  # first indexes into alpha. then list of (correct, frac_removed)_i
 
@@ -400,12 +404,13 @@ def create_calibration_plot(
         results_for_alpha = [[], []]
         for i in range(1000):
             # Randomly shuffle the data
-            random.shuffle(data)
+            shuffled_data = list(data)
+            shuffle_rng.shuffle(shuffled_data)
 
             # Split the data into two equal parts
-            split_index = len(data) // 2
-            calibration_data = data[:split_index]
-            test_data = data[split_index:]
+            split_index = len(shuffled_data) // 2
+            calibration_data = shuffled_data[:split_index]
+            test_data = shuffled_data[split_index:]
 
             threshold = compute_threshold(alpha, calibration_data, a, confidence_method)
 
@@ -687,11 +692,25 @@ def analyze_dataset(
                 a,
                 confidence_method,
             )
-            with open(
-                f"out/{dataset_prefix}_a={a}_alpha={alpha}_conf={confidence_method}.txt",
-                "w",
-            ) as fopen:
+            threshold_path = (
+                f"out/{dataset_prefix}_a={a}_alpha={alpha}_conf={confidence_method}.txt"
+            )
+            with open(threshold_path, "w") as fopen:
                 fopen.write(str(threshold))
+            metadata = {
+                "dataset": dataset_prefix,
+                "model": model,
+                "endpoint": os.environ.get(
+                    "LOCAL_OPENAI_BASE_URL", "http://127.0.0.1:11434/v1"
+                ),
+                "confidence_method": confidence_method,
+                "alpha": alpha,
+                "required_correct_fraction": a,
+                "seed": get_seed(),
+                "threshold": threshold,
+            }
+            with open(threshold_path[:-4] + ".json", "w") as fopen:
+                json.dump(metadata, fopen, indent=2)
 
         if create_histogram:
             create_hist(

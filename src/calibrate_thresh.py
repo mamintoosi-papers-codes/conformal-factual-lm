@@ -105,7 +105,9 @@ def get_confidence(entry, method, openai_client, model):
     # pre-computed (stored as 'frequency-score'), so fall back to computing
     # it on the fly to avoid a KeyError / dependency on a separate pass.
     elif method == "frequency+gpt":
-        if entry["claims"] and "frequency-score" in entry["claims"][0]:
+        if entry["claims"] and all(
+            "frequency-score" in subclaim for subclaim in entry["claims"]
+        ):
             return [
                 float(subclaim["gpt-score"]) + float(subclaim["frequency-score"])
                 for subclaim in entry["claims"]
@@ -158,34 +160,53 @@ def add_scores(calibration_data, filename, confidence_methods, openai_client, mo
                 except (ValueError, TypeError):
                     pass
 
+    if not calibration_data:
+        raise ValueError("Calibration data is empty; no scores can be computed.")
+
     # Seed the global RNG so the "random" baseline is reproducible too.
     np.random.seed(get_seed())
 
-    # Add a random draw to the data if it does not already exist. Use a
-    # dedicated generator so the noise stream is independent of any other
-    # numpy draws and only depends on CONFORMAL_SEED.
-    if "noise" not in calibration_data[0]["claims"][0]:
-        noise_rng = np.random.default_rng(get_seed())
-        for entry in tqdm(calibration_data):
-            for i, output in enumerate(entry["claims"]):
-                output["noise"] = noise_rng.normal(0, 0.001)
-
-        # Write to file if any modification was made.
+    # Add missing tie-breaking noise per claim, not just when the first claim
+    # happens to be missing it. Persist immediately so interrupted runs resume.
+    noise_rng = np.random.default_rng(get_seed())
+    noise_changed = False
+    for entry in calibration_data:
+        for claim in entry.get("claims", []):
+            if "noise" not in claim:
+                claim["noise"] = float(noise_rng.normal(0, 0.001))
+                noise_changed = True
+    if noise_changed:
         dump_claims(calibration_data, filename)
 
-    # If confidence_method is not already computed, compute and add it to calibration_data.
+    # Fill missing scores entry-by-entry. Saving after each entry makes long
+    # local-model runs resumable if the process or machine is interrupted.
     for confidence_method in confidence_methods:
-        if confidence_method + "-score" not in calibration_data[0]["claims"][0]:
-            print(f"Computing {confidence_method} method")
-            for entry in tqdm(calibration_data):
-                score_list = get_confidence(
-                    entry, confidence_method, openai_client, model
+        score_key = confidence_method + "-score"
+        missing_entries = [
+            i for i, entry in enumerate(calibration_data)
+            if any(score_key not in claim for claim in entry.get("claims", []))
+        ]
+        if missing_entries:
+            print(
+                f"Computing {confidence_method} scores for "
+                f"{len(missing_entries)} incomplete entries"
+            )
+        for entry_idx in tqdm(missing_entries):
+            entry = calibration_data[entry_idx]
+            if not entry.get("claims"):
+                continue
+            score_list = get_confidence(
+                entry, confidence_method, openai_client, model
+            )
+            if score_list is None or len(score_list) != len(entry["claims"]):
+                raise ValueError(
+                    f"{confidence_method}: expected {len(entry['claims'])} scores "
+                    f"for entry {entry_idx}, got "
+                    f"{None if score_list is None else len(score_list)}"
                 )
-                for i, output in enumerate(entry["claims"]):
-                    output[confidence_method + "-score"] = score_list[i]
-
-        # Write to file if any modification was made.
-        dump_claims(calibration_data, filename)
+            for claim_idx, claim in enumerate(entry["claims"]):
+                claim[score_key] = float(score_list[claim_idx])
+            dump_claims(calibration_data, filename)
 
     return calibration_data
 
@@ -241,9 +262,18 @@ def compute_threshold(alpha, calibration_data, a, confidence_method):
 
     # Compute threshold for conformal prection. The quantile is ceil((n+1)*(1-alpha))/n, and
     # We map this to the index by dropping the division by n and subtracting one (for zero-index).
+    if not 0 < alpha < 1:
+        raise ValueError(f"alpha must be in (0, 1), got {alpha}")
+    if not r_scores:
+        raise ValueError("Cannot compute a conformal threshold from an empty calibration set.")
+
     quantile_target_index = ceil((len(r_scores) + 1) * (1 - alpha))
-    threshold = sorted(r_scores)[quantile_target_index - 1]
-    return threshold
+    # The conformal order statistic is taken from the augmented sample that
+    # contains +infinity. For k=n+1 the finite-sample threshold is therefore
+    # +infinity, rather than an out-of-range Python list access.
+    if quantile_target_index > len(r_scores):
+        return float("inf")
+    return sorted(r_scores)[max(quantile_target_index - 1, 0)]
 
 
 def create_correctness_vs_removed_plot(
@@ -590,10 +620,14 @@ def analyze_dataset(
         _needs_scoring = True
         if os.path.exists(_scores_path):
             _existing = load_calibration(_scores_path)
-            if _existing and _existing[0].get("claims"):
+            if _existing:
                 _missing = [
                     m for m in _needed_methods
-                    if m + "-score" not in _existing[0]["claims"][0]
+                    if any(
+                        m + "-score" not in claim
+                        for entry in _existing
+                        for claim in entry.get("claims", [])
+                    )
                 ]
                 if not _missing:
                     _needs_scoring = False

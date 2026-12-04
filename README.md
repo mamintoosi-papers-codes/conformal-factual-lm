@@ -62,13 +62,17 @@ The scripts are configured in their respective modules. Inspect the values for `
 python -m src.main
 ```
 
-This prints the original model answer and extracted subclaims. To enable filtering, set `CONFORMAL_THRESHOLD` to a threshold calibrated for the **frequency** score and the same model/configuration:
+This prints the original model answer and extracted subclaims. To enable filtering safely:
+
+1. In the selected dataset module, set `CONFIDENCE_METHOD = "frequency"` and enable `compute_single_threshold=True`.
+2. Run calibration with completed human annotations. This creates a threshold text file and a JSON provenance sidecar.
+3. Point inference to that threshold file:
 
 ```bash
-CONFORMAL_THRESHOLD="3.0" python -m src.main
+CONFORMAL_THRESHOLD_FILE="out/factscore_a=0.96_alpha=0.2_conf=frequency.txt" python -m src.main
 ```
 
-The numeric value above is only an example of syntax, **not a recommended or pre-calibrated threshold**. Do not copy a threshold from `frequency+gpt` and apply it to frequency-only scores.
+The demo checks the sidecar's score method, model, and endpoint before filtering. Do not copy a threshold from `frequency+gpt` or `optimal` and apply it to frequency-only scores.
 
 ## Comparing scoring methods
 

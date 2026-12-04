@@ -93,6 +93,7 @@ Frequency is a model self-consistency/model-judgment signal. It is not independe
 | `data/<dataset>_annotations.jsonl` | Human-annotated calibration data |
 | `out/<dataset>_subclaims_with_scores.jsonl` | Annotated data augmented with scores and noise |
 | `out/<dataset>_a=..._alpha=..._conf=....txt` | A calibrated threshold for the selected configuration |
+| Matching `.json` sidecar | Threshold provenance: dataset, model, endpoint, score method, alpha, target correctness, and seed |
 | `out/<dataset>_*_fig.png` | Correctness-versus-removal plots |
 | `out/<dataset>_merged_*.jsonl` | Optional reconstructed outputs |
 

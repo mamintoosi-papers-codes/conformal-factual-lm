@@ -136,6 +136,10 @@ def get_frequency_scores(client, subclaims, prompt, n_samples, model, seed=None)
     Sampling is seeded (``seed`` or CONFORMAL_SEED, default 0) so that repeated
     runs on the same inputs and backend produce the same alternate outputs.
     """
+    if not subclaims:
+        return []
+    if n_samples < 1:
+        raise ValueError("n_samples must be at least 1")
     if seed is None:
         seed = _default_seed()
     # Generate n_samples alternate outputs with temperature 1.0.

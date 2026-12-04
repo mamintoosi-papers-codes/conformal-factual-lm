@@ -295,7 +295,7 @@ def create_correctness_vs_removed_plot(
     """
     Creates leave-one-out conformal plots.
     """
-    if not data or not confidence_methods or not alphas:
+    if len(data) == 0 or len(confidence_methods) == 0 or len(alphas) == 0:
         raise ValueError("Plotting requires non-empty data, methods, and alpha values.")
     print(f"Producing conformal plot: {fig_filename}")
     plt.figure(dpi=800)

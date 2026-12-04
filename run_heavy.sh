@@ -8,8 +8,9 @@
 #   OVERWRITE=1 ./run_heavy.sh {factscore|nq|math} # same, via env
 set -euo pipefail
 
-REPO="/data/git/mamintoosi-papers-codes/conformal-factual-lm"
-PY="/home/m.amintoosi@SAD.UM.AC.IR/python-envs/coherent-factuality/bin/python"
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+REPO="${REPO:-${SCRIPT_DIR}}"
+PY="${PYTHON:-python}"
 LOCK="${HOME}/.heavy_run.lock"
 LOGDIR="${REPO}/out/logs"
 
@@ -32,11 +33,11 @@ case "${TARGET}" in
   *) echo "Usage: $0 {factscore|nq|math} [--clean]"; exit 2 ;;
 esac
 
-export LOCAL_OPENAI_BASE_URL="http://127.0.0.1:11434/v1"
-export LOCAL_MODEL="gemma3:27b"
-export OAI_KEY="ollama"
+export LOCAL_OPENAI_BASE_URL="${LOCAL_OPENAI_BASE_URL:-http://127.0.0.1:11434/v1}"
+export LOCAL_MODEL="${LOCAL_MODEL:-gemma3:27b}"
+export OAI_KEY="${OAI_KEY:-ollama}"
 
-mkdir -p "${LOGDIR}"
+mkdir -p "${LOGDIR}" "${REPO}/out"
 
 # 1) GPU busy check
 if command -v nvidia-smi >/dev/null 2>&1; then

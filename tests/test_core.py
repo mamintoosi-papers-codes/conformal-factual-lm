@@ -40,8 +40,8 @@ class CoreTests(unittest.TestCase):
             [
                 "alternate answer one",
                 "alternate answer two",
-                '{"id": 0, "score": 1}\\n{"id": 1, "score": -1}',
-                '{"id": 0, "score": 0}\\n{"id": 1, "score": 1}',
+                '{"id": 0, "score": 1}\n{"id": 1, "score": -1}',
+                '{"id": 0, "score": 0}\n{"id": 1, "score": 1}',
             ]
         )
         scores = get_frequency_scores(

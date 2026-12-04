@@ -97,7 +97,7 @@ Frequency is a model self-consistency/model-judgment signal. It is not independe
 | `out/<dataset>_*_fig.png` | Correctness-versus-removal plots |
 | `out/<dataset>_merged_*.jsonl` | Optional reconstructed outputs |
 
-The JSON files are wrapped as `{"data": [...]}` by the repository's serialization helper, despite the historical `.jsonl` suffix.
+The JSON files are wrapped as `{"data": [...]}` by the repository's serialization helper, despite the historical `.jsonl` suffix. A threshold text file is accompanied by a JSON sidecar containing its model, endpoint, score method, calibration parameters, and seed. The single-prompt demo checks this metadata when `CONFORMAL_THRESHOLD_FILE` is used.
 
 ## 7. Running the workflow
 

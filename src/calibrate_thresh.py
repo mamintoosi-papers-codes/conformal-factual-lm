@@ -162,6 +162,17 @@ def add_scores(calibration_data, filename, confidence_methods, openai_client, mo
 
     if not calibration_data:
         raise ValueError("Calibration data is empty; no scores can be computed.")
+    for entry_idx, entry in enumerate(calibration_data):
+        for claim_idx, claim in enumerate(entry.get("claims", [])):
+            if "annotation" not in claim:
+                raise ValueError(
+                    f"Missing human annotation at entry {entry_idx}, claim {claim_idx}."
+                )
+            if str(claim["annotation"]).strip().upper() == "N":
+                raise ValueError(
+                    f"Placeholder annotation 'N' remains at entry {entry_idx}, "
+                    f"claim {claim_idx}; complete human annotation before calibration."
+                )
 
     # Seed the global RNG so the "random" baseline is reproducible too.
     np.random.seed(get_seed())
@@ -635,7 +646,12 @@ def analyze_dataset(
                         for claim in entry.get("claims", [])
                     )
                 ]
-                if not _missing:
+                _missing_noise = any(
+                    "noise" not in claim
+                    for entry in _existing
+                    for claim in entry.get("claims", [])
+                )
+                if not _missing and not _missing_noise:
                     _needs_scoring = False
         if _needs_scoring:
             print(

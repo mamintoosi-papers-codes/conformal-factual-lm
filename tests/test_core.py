@@ -55,7 +55,7 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(scores, [1.0, 0.0])
         self.assertEqual(
             [call["seed"] for call in client.chat.completions.calls],
-            [10, 10, 11, 11],
+            [10, 11, 10, 11],
         )
 
     def test_frequency_scores_reject_incomplete_judgements(self):

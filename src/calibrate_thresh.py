@@ -215,6 +215,8 @@ def get_r_score(entry, confidence_method, a):
     """
     Compute the r_a score for entry when confidence_method is used as the sub-claim scoring function.
     """
+    if not entry.get("claims"):
+        return float("-inf")
     threshold_set = sorted(
         [
             subclaim[confidence_method + "-score"] + subclaim["noise"]
@@ -282,9 +284,13 @@ def create_correctness_vs_removed_plot(
     """
     Creates leave-one-out conformal plots.
     """
+    if not data or not confidence_methods or not alphas:
+        raise ValueError("Plotting requires non-empty data, methods, and alpha values.")
     print(f"Producing conformal plot: {fig_filename}")
     plt.figure(dpi=800)
 
+    if len(data) < 2:
+        raise ValueError("Leave-one-out evaluation requires at least two annotated examples.")
     for confidence_method in tqdm(confidence_methods):
         results = []  # first indexes into alpha, then list of (correct, frac_removed)_i
 

@@ -10,7 +10,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 REPO="${REPO:-${SCRIPT_DIR}}"
-PY="${PYTHON:-python}"
+PY="${PYTHON:-python3}"
 LOCK="${HOME}/.heavy_run.lock"
 LOGDIR="${REPO}/out/logs"
 
@@ -103,7 +103,10 @@ fi
 LOG="${LOGDIR}/${TARGET}_$(date +%Y%m%d_%H%M%S).log"
 echo "Starting ${TARGET}  (module ${MOD})"
 echo "Log: ${LOG}"
-"${PY}" -m "${MOD}" > "${LOG}" 2>&1
-RC=$?
+if "${PY}" -m "${MOD}" > "${LOG}" 2>&1; then
+  RC=0
+else
+  RC=$?
+fi
 echo "EXIT CODE: ${RC}"
 exit ${RC}

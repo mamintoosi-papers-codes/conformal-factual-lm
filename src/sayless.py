@@ -146,33 +146,55 @@ def get_frequency_scores(client, subclaims, prompt, n_samples, model, seed=None)
     # Count the number of times the alternate outputs support the sub-claims (using LM).
     # TODO: should this really be -1, 0, 1? Before it was 0, 1.
     final_scores = [0.0] * len(subclaims)
-    for i, output in enumerate(alternate_outputs):
+    for sample_idx, alternate_output in enumerate(alternate_outputs):
         counting_prompt = (
-            'You will get a list of claims and piece of text. For each claim, score whether the text supports, contradicts, or is unrelated to the claim. Directly return a jsonl, where each line is {"id":[CLAIM_ID], "score":[SCORE]}. Directly return the jsonl with no explanation or other formatting. For the [SCORE], return 1 for supports, -1 for contradicts, and 0 for unrelated. The claims are:\n'
+            'You will get a list of claims and piece of text. For each claim, score whether the text supports, contradicts, or is unrelated to the claim. Directly return a jsonl, where each line is {"id":[CLAIM_ID], "score":[SCORE]}. Directly return the jsonl with no explanation or other formatting. For the [SCORE], return 1 for supports, -1 for contradicts, and 0 for unrelated. The claims are:\\n'
             + claim_string
-            + "\n\nThe text is:\n"
-            + output
+            + "\\n\\nThe text is:\\n"
+            + alternate_output
         )
-        output = query_model(
+        judged_output = query_model(
             client,
             counting_prompt,
             model,
             max_tokens=1000,
             temperature=0,
-            seed=seed + i,
+            seed=seed + sample_idx,
         )
-        output = output.replace("```jsonl\n", "")
-        output = output.replace("```", "")
-        try:
-            for i, line in enumerate(output.splitlines()):
-                scores = json.loads(line)
-                idx = int(scores["id"])
-                final_scores[idx] += float(scores["score"])
-        except Exception as ex:
-            print(ex)
-            print("Failed to parse as jsonl")
-            print(output)
-
+        judged_output = judged_output.replace("```jsonl\\n", "")
+        judged_output = judged_output.replace("```", "")
+        seen_ids = set()
+        malformed_lines = []
+        for line_idx, raw_line in enumerate(judged_output.splitlines(), start=1):
+            line = raw_line.strip()
+            if not line:
+                continue
+            try:
+                item = json.loads(line)
+                if not isinstance(item, dict):
+                    raise ValueError("JSON row must be an object")
+                idx = int(item["id"])
+                score = float(item["score"])
+                if idx < 0 or idx >= len(subclaims):
+                    raise ValueError(f"claim id {idx} is out of range")
+                if score not in (-1.0, 0.0, 1.0):
+                    raise ValueError(f"invalid score {score}; expected -1, 0, or 1")
+                if idx in seen_ids:
+                    raise ValueError(f"duplicate claim id {idx}")
+                seen_ids.add(idx)
+                final_scores[idx] += score
+            except (json.JSONDecodeError, KeyError, TypeError, ValueError) as ex:
+                malformed_lines.append(f"line {line_idx}: {ex}")
+        missing_ids = sorted(set(range(len(subclaims))) - seen_ids)
+        if malformed_lines or missing_ids:
+            print(
+                f"Warning: judge response {sample_idx + 1}/{n_samples} was incomplete "
+                f"({len(missing_ids)} missing claim IDs; {len(malformed_lines)} malformed rows)."
+            )
+            for problem in malformed_lines[:5]:
+                print("  " + problem)
+            if missing_ids:
+                print("  Missing claim IDs:", missing_ids[:20])
     return final_scores
 
 

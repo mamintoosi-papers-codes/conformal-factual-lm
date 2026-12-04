@@ -270,13 +270,12 @@ def compute_threshold(alpha, calibration_data, a, confidence_method):
     # a: as in paper, required fraction correct
     # confidence_method: string
     """
+    if not 0 < alpha < 1:
+        raise ValueError(f"alpha must be in (0, 1), got {alpha}")
     # Compute r score for each example.
     r_scores = [get_r_score(entry, confidence_method, a) for entry in calibration_data]
 
-    # Compute threshold for conformal prection. The quantile is ceil((n+1)*(1-alpha))/n, and
-    # We map this to the index by dropping the division by n and subtracting one (for zero-index).
-    if not 0 < alpha < 1:
-        raise ValueError(f"alpha must be in (0, 1), got {alpha}")
+    # Compute threshold for conformal prediction using the augmented finite-sample quantile.
     if not r_scores:
         raise ValueError("Cannot compute a conformal threshold from an empty calibration set.")
 
@@ -672,6 +671,13 @@ def analyze_dataset(
             )
 
         calibration_data = load_calibration(_scores_path)
+        for entry_idx, entry in enumerate(calibration_data):
+            for claim_idx, claim in enumerate(entry.get("claims", [])):
+                if "annotation" not in claim or str(claim["annotation"]).strip().upper() == "N":
+                    raise ValueError(
+                        f"Human annotation is missing or still the placeholder 'N' "
+                        f"at entry {entry_idx}, claim {claim_idx}."
+                    )
 
         if compute_single_threshold:
             # Compute a single threshold for ALPHA and CONFIDENCE_METHOD.

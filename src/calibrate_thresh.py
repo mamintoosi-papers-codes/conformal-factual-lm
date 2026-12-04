@@ -707,7 +707,7 @@ def analyze_dataset(
                 "alpha": alpha,
                 "required_correct_fraction": a,
                 "seed": get_seed(),
-                "threshold": threshold,
+                "threshold": threshold if np.isfinite(threshold) else "inf",
             }
             with open(threshold_path[:-4] + ".json", "w") as fopen:
                 json.dump(metadata, fopen, indent=2)

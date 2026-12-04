@@ -111,9 +111,21 @@ def get_subclaims(
             print("Failed to parse line:", line)
 
     if not parsed:
-        print("Failed to parse as jsonl")
-        print(output)
-        return []
+        raise ValueError(
+            "The model returned no parseable subclaims. Inspect the raw model response "
+            "and retry; an empty claim list must not be treated as a valid result."
+        )
+    invalid = [
+        index for index, item in enumerate(parsed)
+        if not isinstance(item.get("subclaim"), str)
+        or not item["subclaim"].strip()
+        or "gpt-score" not in item
+    ]
+    if invalid:
+        raise ValueError(
+            f"Malformed subclaim records at parsed row(s) {invalid[:10]}: "
+            "each row must contain non-empty 'subclaim' and 'gpt-score' fields."
+        )
     return parsed
 
 
@@ -148,9 +160,9 @@ def get_frequency_scores(client, subclaims, prompt, n_samples, model, seed=None)
     final_scores = [0.0] * len(subclaims)
     for sample_idx, alternate_output in enumerate(alternate_outputs):
         counting_prompt = (
-            'You will get a list of claims and piece of text. For each claim, score whether the text supports, contradicts, or is unrelated to the claim. Directly return a jsonl, where each line is {"id":[CLAIM_ID], "score":[SCORE]}. Directly return the jsonl with no explanation or other formatting. For the [SCORE], return 1 for supports, -1 for contradicts, and 0 for unrelated. The claims are:\\n'
+            'You will get a list of claims and piece of text. For each claim, score whether the text supports, contradicts, or is unrelated to the claim. Directly return a jsonl, where each line is {"id":[CLAIM_ID], "score":[SCORE]}. Directly return the jsonl with no explanation or other formatting. For the [SCORE], return 1 for supports, -1 for contradicts, and 0 for unrelated. The claims are:\n'
             + claim_string
-            + "\\n\\nThe text is:\\n"
+            + "\n\nThe text is:\n"
             + alternate_output
         )
         judged_output = query_model(
@@ -161,7 +173,7 @@ def get_frequency_scores(client, subclaims, prompt, n_samples, model, seed=None)
             temperature=0,
             seed=seed + sample_idx,
         )
-        judged_output = judged_output.replace("```jsonl\\n", "")
+        judged_output = judged_output.replace("```jsonl\n", "")
         judged_output = judged_output.replace("```", "")
         seen_ids = set()
         malformed_lines = []
@@ -187,14 +199,13 @@ def get_frequency_scores(client, subclaims, prompt, n_samples, model, seed=None)
                 malformed_lines.append(f"line {line_idx}: {ex}")
         missing_ids = sorted(set(range(len(subclaims))) - seen_ids)
         if malformed_lines or missing_ids:
-            print(
-                f"Warning: judge response {sample_idx + 1}/{n_samples} was incomplete "
-                f"({len(missing_ids)} missing claim IDs; {len(malformed_lines)} malformed rows)."
-            )
-            for problem in malformed_lines[:5]:
-                print("  " + problem)
+            details = "; ".join(malformed_lines[:5])
             if missing_ids:
-                print("  Missing claim IDs:", missing_ids[:20])
+                details += f"; missing claim IDs: {missing_ids[:20]}"
+            raise ValueError(
+                f"Incomplete judge response {sample_idx + 1}/{n_samples}: {details}. "
+                "The sample was not scored; fix the model output and rerun."
+            )
     return final_scores
 
 

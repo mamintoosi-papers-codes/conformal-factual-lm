@@ -1,15 +1,57 @@
 """Single-example demonstration of the local/OpenAI-compatible inference path.
 
-Set CONFORMAL_THRESHOLD only after calibrating the *frequency* score with the
-same model and compatible data. Without it, this script prints the model answer
-and extracted claims but deliberately does not claim to provide a calibrated
-filtered answer.
+Prefer CONFORMAL_THRESHOLD_FILE pointing to a calibrated frequency threshold.
+The corresponding JSON provenance sidecar is checked before filtering.
 """
+import json
 import os
 
 from openai import OpenAI
 
 from src.sayless import get_subclaims, query_model, say_less
+
+
+def load_threshold(model, endpoint):
+    threshold_file = os.environ.get("CONFORMAL_THRESHOLD_FILE")
+    if threshold_file:
+        metadata_file = os.path.splitext(threshold_file)[0] + ".json"
+        if not os.path.isfile(metadata_file):
+            raise SystemExit(
+                f"Threshold metadata sidecar not found: {metadata_file}. "
+                "Recalibrate with the updated repository before using this file."
+            )
+        with open(metadata_file, encoding="utf-8") as handle:
+            metadata = json.load(handle)
+        if metadata.get("confidence_method") != "frequency":
+            raise SystemExit(
+                "The threshold file was not calibrated for frequency-only scoring."
+            )
+        if metadata.get("model") != model:
+            raise SystemExit(
+                f"Threshold model is {metadata.get('model')!r}, but inference model "
+                f"is {model!r}. Recalibrate or use the matching model."
+            )
+        if metadata.get("endpoint") != endpoint:
+            raise SystemExit(
+                "Threshold endpoint does not match LOCAL_OPENAI_BASE_URL. "
+                "Recalibrate or use the matching endpoint."
+            )
+        value = metadata.get("threshold")
+        if value is None:
+            raise SystemExit("Threshold metadata does not contain a threshold.")
+        return float(value)
+
+    value = os.environ.get("CONFORMAL_THRESHOLD")
+    if value is None:
+        return None
+    print(
+        "Warning: using a numeric threshold without provenance validation. "
+        "Prefer CONFORMAL_THRESHOLD_FILE."
+    )
+    try:
+        return float(value)
+    except ValueError as exc:
+        raise SystemExit("CONFORMAL_THRESHOLD must be numeric.") from exc
 
 
 def main():
@@ -23,22 +65,16 @@ def main():
     print("Original output:\n")
     print(output)
 
-    threshold_text = os.environ.get("CONFORMAL_THRESHOLD")
-    if threshold_text is None:
+    threshold = load_threshold(model, base_url)
+    if threshold is None:
         print(
-            "\nFiltering skipped: CONFORMAL_THRESHOLD is not set. "
-            "Run the dataset calibration workflow first; do not reuse a threshold "
-            "from a different score method or model."
+            "\nFiltering skipped: no calibrated threshold was supplied. "
+            "Run the dataset calibration workflow and set CONFORMAL_THRESHOLD_FILE."
         )
         print("\nExtracted subclaims:")
         for claim in get_subclaims(client, output, model):
             print("-", claim["subclaim"], "| model confidence:", claim["gpt-score"])
         return
-
-    try:
-        threshold = float(threshold_text)
-    except ValueError as exc:
-        raise SystemExit("CONFORMAL_THRESHOLD must be a numeric value.") from exc
 
     filtered, (accepted, all_claims) = say_less(
         client, prompt, model, output, threshold

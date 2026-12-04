@@ -1,6 +1,8 @@
 import json
 import os
 
+import numpy as np
+
 
 def _default_seed():
     """Deterministic seed used for sampled model outputs.
@@ -45,11 +47,16 @@ def say_less(client, prompt, model, output, threshold):
     subclaims = get_subclaims(client, output, model)
 
     frequency_scores = get_frequency_scores(client, subclaims, prompt, 5, model)
+    # Match the tie-breaking jitter used during calibration. The noise is tiny
+    # relative to the integer frequency score and prevents systematic ties.
+    noise_rng = np.random.default_rng(_default_seed())
     for i, subclaim in enumerate(subclaims):
-        subclaim["frequency-score"] = frequency_scores[i]
+        subclaim["frequency-score"] = float(
+            frequency_scores[i] + noise_rng.normal(0, 0.001)
+        )
 
     accepted_subclaims = [
-        subclaim for subclaim in subclaims if subclaim["frequency-score"] > threshold
+        subclaim for subclaim in subclaims if subclaim["frequency-score"] >= threshold
     ]
     merged_output = merge_subclaims(client, accepted_subclaims, model, prompt)
 

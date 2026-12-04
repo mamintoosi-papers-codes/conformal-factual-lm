@@ -4,6 +4,9 @@ import os
 import numpy as np
 
 
+TIE_BREAKING_NOISE_STD = 0.001
+
+
 def _default_seed():
     """Deterministic seed used for sampled model outputs.
 
@@ -52,7 +55,7 @@ def say_less(client, prompt, model, output, threshold):
     noise_rng = np.random.default_rng(_default_seed())
     for i, subclaim in enumerate(subclaims):
         subclaim["frequency-score"] = float(
-            frequency_scores[i] + noise_rng.normal(0, 0.001)
+            frequency_scores[i] + noise_rng.normal(0, TIE_BREAKING_NOISE_STD)
         )
 
     accepted_subclaims = [
@@ -95,7 +98,8 @@ def get_subclaims(
 
     # Parse as jsonl, tolerating occasional malformed lines from the model.
     parsed = []
-    for raw_line in output.splitlines():
+    parse_errors = []
+    for line_number, raw_line in enumerate(output.splitlines(), start=1):
         line = raw_line.strip()
         if not line:
             continue
@@ -104,7 +108,8 @@ def get_subclaims(
             obj = json.loads(line)
             if isinstance(obj, dict):
                 parsed.append(obj)
-            continue
+                continue
+            raise ValueError("JSON record is not an object")
         except Exception:
             pass
         # Fall back to escaping stray backslashes (original behaviour), in case
@@ -114,9 +119,13 @@ def get_subclaims(
             if isinstance(obj, dict):
                 parsed.append(obj)
         except Exception as ex:
-            print(ex)
-            print("Failed to parse line:", line)
+            parse_errors.append(f"line {line_number}: {ex}")
 
+    if parse_errors:
+        raise ValueError(
+            "Some model-generated subclaim lines could not be parsed: "
+            + "; ".join(parse_errors[:5])
+        )
     if not parsed:
         raise ValueError(
             "The model returned no parseable subclaims. Inspect the raw model response "
@@ -184,8 +193,10 @@ def get_frequency_scores(client, subclaims, prompt, n_samples, model, seed=None)
             temperature=0,
             seed=seed + sample_idx,
         )
-        judged_output = judged_output.replace("```jsonl\n", "")
-        judged_output = judged_output.replace("```", "")
+        judged_output = "\n".join(
+            line for line in judged_output.splitlines()
+            if not line.strip().startswith("```")
+        )
         seen_ids = set()
         malformed_lines = []
         for line_idx, raw_line in enumerate(judged_output.splitlines(), start=1):

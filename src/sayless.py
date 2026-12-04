@@ -116,8 +116,9 @@ def get_subclaims(
         # the model emitted unescaped backslashes.
         try:
             obj = json.loads(line.replace("\\", "\\\\"))
-            if isinstance(obj, dict):
-                parsed.append(obj)
+            if not isinstance(obj, dict):
+                raise ValueError("JSON record is not an object")
+            parsed.append(obj)
         except Exception as ex:
             parse_errors.append(f"line {line_number}: {ex}")
 
